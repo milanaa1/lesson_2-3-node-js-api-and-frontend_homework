@@ -1,6 +1,6 @@
 import './style.css'
 import type { Snapshot } from '../shared/loan.ts'
-import { getSnapshot } from './api.ts'
+import { getSnapshot, issue, takeBack } from './api.ts'
 import { renderLedger } from './ledger.ts'
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
@@ -35,6 +35,7 @@ const reload = document.querySelector<HTMLButtonElement>('#reload')!
 const message = document.querySelector<HTMLElement>('#message')!
 const ledger = document.querySelector<HTMLElement>('#ledger')!
 const note = document.querySelector<HTMLElement>('#list-note')!
+
 let snapshot: Snapshot | null = null
 let busy = false
 
@@ -42,22 +43,40 @@ function show(text: string, error = false) {
   message.textContent = text
   message.classList.toggle('error', error)
 }
+
 function render() {
   fields.disabled = busy || snapshot === null
   reload.disabled = busy
-  document.querySelector('#stock')!.textContent = snapshot ? String(snapshot.stock) : '—'
-  renderLedger(ledger, snapshot?.loans ?? [], busy, id => { if (!busy) void submitReturn(id) })
-  // А3: два показателя ещё не связаны с журналом. Правило расчёта — в условии.
-  document.querySelector('#issued')!.textContent = '—'
-  document.querySelector('#available')!.textContent = '—'
-}
-function setBusy(value: boolean) { busy = value; render() }
 
-// Готовая загрузка: при отказе оставляет последнее полученное состояние.
+  document.querySelector('#stock')!.textContent =
+    snapshot ? String(snapshot.stock) : '—'
+
+  renderLedger(ledger, snapshot?.loans ?? [], busy, id => {
+    if (!busy) void submitReturn(id)
+  })
+
+  const issued = snapshot?.loans
+    .filter(loan => loan.status === 'active')
+    .reduce((sum, loan) => sum + loan.quantity, 0) ?? 0
+
+  document.querySelector('#issued')!.textContent =
+    snapshot ? String(issued) : '—'
+
+  document.querySelector('#available')!.textContent =
+    snapshot ? String(snapshot.stock - issued) : '—'
+}
+
+function setBusy(value: boolean) {
+  busy = value
+  render()
+}
+
 async function load() {
   if (busy) return
+
   setBusy(true)
   show('Загрузка…')
+
   try {
     snapshot = await getSnapshot()
     note.textContent = snapshot.loans.length ? '' : 'Журнал пуст.'
@@ -65,21 +84,67 @@ async function load() {
   } catch (error) {
     show(error instanceof Error ? error.message : 'Не удалось загрузить журнал.', true)
     note.textContent = snapshot ? 'Показаны последние загруженные данные.' : 'Данные ещё не получены.'
-  } finally { setBusy(false) }
+  } finally {
+    setBusy(false)
+  }
 }
 
 form.addEventListener('submit', event => {
   event.preventDefault()
   if (!busy && snapshot) void submitIssue()
 })
-reload.addEventListener('click', () => { void load() })
 
-// А3–А4: обработчики выдачи и возврата пока не подключены к API.
+reload.addEventListener('click', () => {
+  void load()
+})
+
 async function submitIssue() {
-  show('Выдача ещё не подключена. Условия работы описаны в задании.', true)
-}
-async function submitReturn(_id: string) {
-  show('Возврат ещё не подключён. Условия работы описаны в задании.', true)
-}
-void load()
+  if (busy || !snapshot) return
 
+  const data = new FormData(form)
+  const borrower = String(data.get('borrower') ?? '')
+  const quantity = Number(data.get('quantity'))
+
+  setBusy(true)
+
+  try {
+    const loan = await issue({ borrower, quantity })
+
+    snapshot.loans.push(loan)
+    form.reset()
+    note.textContent = ''
+    show('Микрофоны выданы.')
+  } catch (error) {
+    show(
+      error instanceof Error ? error.message : 'Не удалось выдать микрофоны.',
+      true
+    )
+  } finally {
+    setBusy(false)
+  }
+}
+
+async function submitReturn(id: string) {
+  if (busy || !snapshot) return
+
+  setBusy(true)
+
+  try {
+    const loan = await takeBack(id)
+
+    snapshot.loans = snapshot.loans.map(item =>
+      item.id === loan.id ? loan : item
+    )
+
+    show('Микрофоны возвращены.')
+  } catch (error) {
+    show(
+      error instanceof Error ? error.message : 'Не удалось принять возврат.',
+      true
+    )
+  } finally {
+    setBusy(false)
+  }
+}
+
+void load()
